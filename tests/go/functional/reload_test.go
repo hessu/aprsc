@@ -261,6 +261,77 @@ func TestReloadRemovedUDPListener(t *testing.T) {
 	s.Stop()
 }
 
+// A reload which changes the name of a listener, the comment shown in the
+// status view. The listener stays on the same address and port, so the accept
+// thread updates it in place instead of opening it again, and the new name
+// must show on the status page. The new configuration also has an uplink
+// which cannot connect, as in the report.
+func TestReloadListenerName(t *testing.T) {
+	harness.Parallel(t)
+	harness.RequireAprsc(t)
+
+	src, err := os.ReadFile(filepath.Join(harness.TestsDir(), "cfg-aprsc", "basic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const oldName = "Full feed with"
+	const newName = "Full feed, renamed"
+	oldLine := `Listen "` + oldName + `"`
+	if n := strings.Count(string(src), oldLine); n != 1 {
+		t.Fatalf("the basic configuration has %d lines %q, want 1", n, oldLine)
+	}
+
+	cfg := strings.Replace(string(src), oldLine, `Listen "`+newName+`"`, 1)
+	const uplink = "\nUplink full1 full tcp 127.0.0.1 10153\n"
+	if !strings.Contains(cfg, uplink) {
+		t.Fatalf("the basic configuration has no line %q", uplink)
+	}
+	cfg = strings.Replace(cfg, uplink, uplink+"Uplink down full tcp 127.0.0.1 54153\n", 1)
+
+	s := harness.Start(t, "basic")
+
+	names := func() []string {
+		var names []string
+		for _, l := range getStatus(t).Listeners {
+			n, _ := l["name"].(string)
+			names = append(names, n)
+		}
+		return names
+	}
+	hasName := func(names []string, want string) bool {
+		for _, n := range names {
+			if n == want {
+				return true
+			}
+		}
+		return false
+	}
+	if got := names(); !hasName(got, oldName) || hasName(got, newName) {
+		t.Fatalf("listener names before the reload: %q, want %q and not %q", got, oldName, newName)
+	}
+
+	s.ReplaceConfig(cfg)
+	s.Signal(syscall.SIGUSR1)
+	s.WaitLog("New configuration read successfully", 1, 10*time.Second)
+	s.WaitLog("Accept thread ready", 2, 10*time.Second)
+
+	// status.json can be cached for a tick or two
+	deadline := time.Now().Add(5 * time.Second)
+	var got []string
+	for {
+		got = names()
+		if (hasName(got, newName) && !hasName(got, oldName)) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if !hasName(got, newName) || hasName(got, oldName) {
+		t.Errorf("listener names after the reload: %q, want %q and not %q", got, newName, oldName)
+	}
+
+	s.Stop()
+}
+
 // A reload which stops at an error in the configuration file, and the
 // next one, with the error fixed. The failed read used to leave what it had
 // parsed before the error, and the next read added to it: a Listen line

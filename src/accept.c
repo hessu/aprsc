@@ -364,9 +364,18 @@ static int listener_tls_setup(struct listen_t *l, struct listen_config_t *lc, st
 			ssl_free(ssl);
 			return -1;
 		}
+		
+		/* optional revocation lists for it */
+		if (lc->crlfile && ssl_crl(ssl, lc->crlfile)) {
+			hlog(LOG_ERR, "Failed to load TLS certificate revocation lists for '%s*': %s", lc->name, l->addr_s);
+			ssl_free(ssl);
+			return -1;
+		}
 	}
 	
-	hlog(LOG_INFO, "TLS initialized for '%s': %s%s", lc->name, l->addr_s, (lc->cafile) ? " (client validation enabled)" : "");
+	hlog(LOG_INFO, "TLS initialized for '%s': %s%s%s", lc->name, l->addr_s,
+		(lc->cafile) ? " (client validation enabled)" : "",
+		(lc->cafile && lc->crlfile) ? " (revocation lists loaded)" : "");
 	
 	*sslp = ssl;
 	return 0;
@@ -605,7 +614,7 @@ static int listener_update_config(struct listen_t *l, struct listen_config_t *lc
 			hlog(LOG_ERR, "Listener '%s': %s: TLS setup failed, can not switch to TLS", l->name, l->addr_s);
 			return -1;
 		}
-		hlog(LOG_ERR, "Listener '%s': %s: TLS setup failed, keeping the previous TLS key and certificates", l->name, l->addr_s);
+		hlog(LOG_ERR, "Listener '%s': %s: TLS setup failed, keeping the previous TLS key, certificates and revocation lists", l->name, l->addr_s);
 	} else {
 		if (l->ssl)
 			ssl_free(l->ssl);

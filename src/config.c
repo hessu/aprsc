@@ -909,6 +909,13 @@ int do_uplink(struct uplink_config_t **lq, int argc, char **argv)
 		}
 	}
 
+	/* revocation lists are for the certificates validated with tlsca */
+	if (l->crlfile && !l->cafile) {
+		hlog(LOG_ERR, "Uplink %s: tlscrl defined without tlsca", argv[1]);
+		free_uplink_config(&l);
+		return -2;
+	}
+
 	/* put in the end of the list */
 	while (*lq)
 		lq = &(*lq)->next;
@@ -1378,6 +1385,13 @@ int do_listen(struct listen_config_t **lq, int argc, char **argv)
 	/* SSL requires both a cert and a key */
 	if ((l->certfile && !l->keyfile) || (l->keyfile && !l->certfile)) {
 		hlog(LOG_ERR, "Listen: Only one of tlskey and tlscert defined for '%s' - both needed for TLS", argv[1]);
+		free_listen_config(&l);
+		return -2;
+	}
+	
+	/* revocation lists are for the certificates validated with tlsca */
+	if (l->crlfile && !l->cafile) {
+		hlog(LOG_ERR, "Listen: tlscrl defined without tlsca for '%s'", argv[1]);
 		free_listen_config(&l);
 		return -2;
 	}

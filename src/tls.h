@@ -76,6 +76,7 @@ extern void ssl_free(struct ssl_t *ssl);
 extern int ssl_create(struct ssl_t *ssl, void *data);
 extern int ssl_certificate(struct ssl_t *ssl, const char *certfile, const char *keyfile);
 extern int ssl_ca_certificate(struct ssl_t *ssl, const char *cafile, int depth);
+extern int ssl_crl(struct ssl_t *ssl, const char *crlfile);
 
 /* create / free connection */
 extern int ssl_create_connection(struct ssl_t *ssl, struct client_t *c, int i_am_client);

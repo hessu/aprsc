@@ -416,11 +416,20 @@ int config_uplink_ssl_setup(struct uplink_config_t *l)
 			l->ssl = NULL;
 			return -1;
 		}
+		
+		/* optional revocation lists for it */
+		if (l->crlfile && ssl_crl(l->ssl, l->crlfile)) {
+			hlog(LOG_ERR, "Uplink '%s': Failed to load TLS certificate revocation lists", l->name);
+			ssl_free(l->ssl);
+			l->ssl = NULL;
+			return -1;
+		}
 	}
 	
-	hlog(LOG_INFO, "Uplink %s: TLS initialized%s%s",
+	hlog(LOG_INFO, "Uplink %s: TLS initialized%s%s%s",
 		l->name,
 		(l->cafile) ? ", server validated" : "",
+		(l->cafile && l->crlfile) ? ", revocation lists loaded" : "",
 		(l->certfile) ? ", client cert loaded" : "");
 		
 	return 0;

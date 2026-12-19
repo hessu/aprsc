@@ -542,6 +542,42 @@ int ssl_ca_certificate(struct ssl_t *ssl, const char *cafile, int depth)
 }
 
 /*
+ *	Load certificate revocation lists for verifying our peers. The
+ *	certificate of the peer and those of the CAs in its chain are all
+ *	checked, so the file needs a current CRL from every CA in the chain.
+ */
+
+int ssl_crl(struct ssl_t *ssl, const char *crlfile)
+{
+	X509_STORE *store;
+	X509_LOOKUP *lookup;
+	
+	store = SSL_CTX_get_cert_store(ssl->ctx);
+	
+	if (store == NULL) {
+		ssl_error(LOG_ERR, "SSL_CTX_get_cert_store");
+		return -1;
+	}
+	
+	lookup = X509_STORE_add_lookup(store, X509_LOOKUP_file());
+	
+	if (lookup == NULL) {
+		ssl_error(LOG_ERR, "X509_STORE_add_lookup");
+		return -1;
+	}
+	
+	if (X509_load_crl_file(lookup, crlfile, X509_FILETYPE_PEM) == 0) {
+		hlog(LOG_ERR, "Failed to load certificate revocation lists from \"%s\"", crlfile);
+		ssl_error(LOG_ERR, "X509_load_crl_file");
+		return -1;
+	}
+	
+	X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK|X509_V_FLAG_CRL_CHECK_ALL);
+	
+	return 0;
+}
+
+/*
  *	Create a connect
  */
 

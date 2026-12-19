@@ -507,7 +507,7 @@ func TestReloadListenerTLS(t *testing.T) {
 	t.Run("failing certificate keeps the previous one", func(t *testing.T) {
 		reload(config(withTLS(filepath.Join(dir, "missing-cert.pem"), keyB)))
 		wantCN("N5CAL-4", "other.example.com")
-		if n := s.LogCount("keeping the previous TLS key and certificates"); n != 1 {
+		if n := s.LogCount("keeping the previous TLS key, certificates and revocation lists"); n != 1 {
 			t.Errorf("%d log lines of keeping the previous certificate, want 1", n)
 		}
 	})

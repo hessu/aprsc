@@ -176,6 +176,107 @@ int do_uplinkbind(void *new, int argc, char **argv);
 int do_logrotate(int *dest, int argc, char **argv);
 
 /*
+ *	The plain values which the configuration file sets. The file is read
+ *	to new_values, and they are copied to the variables the server runs
+ *	with when all of the new configuration has been found good. A value
+ *	which the file does not set is the one in config_defaults: what the
+ *	variable had before the first configuration was read.
+ */
+
+struct config_values_t {
+	int log_rotate_size;
+	int log_rotate_num;
+	int workers_configured;
+	int stats_interval;
+	int expiry_interval;
+	int lastposition_storetime;
+	int upstream_timeout;
+	int client_timeout;
+	int client_login_timeout;
+	int maxclients;
+	int ibuf_size;
+	int obuf_size;
+	int http_maxclients;
+	char q_protocol_id;
+	int disallow_other_protocol_id;
+	int disallow_unverified;
+#ifdef USE_IS2
+	int is2_received;
+	int is2_received_addr;
+	int is2_received_age_drop;
+#endif
+	int quirks_mode;
+	struct sockaddr_in uplink_bind_v4;
+	socklen_t uplink_bind_v4_len;
+	struct sockaddr_in6 uplink_bind_v6;
+	socklen_t uplink_bind_v6_len;
+};
+
+static struct config_values_t new_values;
+static struct config_values_t config_defaults;
+static int config_defaults_saved;
+
+static void config_values_get(struct config_values_t *v)
+{
+	v->log_rotate_size = log_rotate_size;
+	v->log_rotate_num = log_rotate_num;
+	v->workers_configured = workers_configured;
+	v->stats_interval = stats_interval;
+	v->expiry_interval = expiry_interval;
+	v->lastposition_storetime = lastposition_storetime;
+	v->upstream_timeout = upstream_timeout;
+	v->client_timeout = client_timeout;
+	v->client_login_timeout = client_login_timeout;
+	v->maxclients = maxclients;
+	v->ibuf_size = ibuf_size;
+	v->obuf_size = obuf_size;
+	v->http_maxclients = http_maxclients;
+	v->q_protocol_id = q_protocol_id;
+	v->disallow_other_protocol_id = disallow_other_protocol_id;
+	v->disallow_unverified = disallow_unverified;
+#ifdef USE_IS2
+	v->is2_received = is2_received;
+	v->is2_received_addr = is2_received_addr;
+	v->is2_received_age_drop = is2_received_age_drop;
+#endif
+	v->quirks_mode = quirks_mode;
+	v->uplink_bind_v4 = uplink_bind_v4;
+	v->uplink_bind_v4_len = uplink_bind_v4_len;
+	v->uplink_bind_v6 = uplink_bind_v6;
+	v->uplink_bind_v6_len = uplink_bind_v6_len;
+}
+
+static void config_values_set(const struct config_values_t *v)
+{
+	log_rotate_size = v->log_rotate_size;
+	log_rotate_num = v->log_rotate_num;
+	workers_configured = v->workers_configured;
+	stats_interval = v->stats_interval;
+	expiry_interval = v->expiry_interval;
+	lastposition_storetime = v->lastposition_storetime;
+	upstream_timeout = v->upstream_timeout;
+	client_timeout = v->client_timeout;
+	client_login_timeout = v->client_login_timeout;
+	maxclients = v->maxclients;
+	ibuf_size = v->ibuf_size;
+	obuf_size = v->obuf_size;
+	http_maxclients = v->http_maxclients;
+	q_protocol_id = v->q_protocol_id;
+	disallow_other_protocol_id = v->disallow_other_protocol_id;
+	disallow_unverified = v->disallow_unverified;
+#ifdef USE_IS2
+	is2_received = v->is2_received;
+	is2_received_addr = v->is2_received_addr;
+	is2_received_age_drop = v->is2_received_age_drop;
+#endif
+	quirks_mode = v->quirks_mode;
+	uplink_bind_v4 = v->uplink_bind_v4;
+	uplink_bind_v4_len = v->uplink_bind_v4_len;
+	uplink_bind_v6 = v->uplink_bind_v6;
+	uplink_bind_v6_len = v->uplink_bind_v6_len;
+}
+
+/*
  *	Configuration file commands
  */
 
@@ -183,26 +284,26 @@ int do_logrotate(int *dest, int argc, char **argv);
 
 static struct cfgcmd cfg_cmds[] = {
 	{ "rundir",		_CFUNC_ do_string,	&new_rundir		},
-	{ "logrotate",		_CFUNC_ do_logrotate,	&log_rotate_size	},
+	{ "logrotate",		_CFUNC_ do_logrotate,	&new_values.log_rotate_size },
 	{ "serverid",		_CFUNC_ do_string,	&new_serverid		},
 	{ "passcode",		_CFUNC_ do_string,	&new_passcode		},
 	{ "myemail",		_CFUNC_ do_string,	&new_myemail		},
 	{ "myadmin",		_CFUNC_ do_string,	&new_myadmin		},
-	{ "workerthreads",	_CFUNC_ do_int,		&workers_configured	},
-	{ "statsinterval",	_CFUNC_ do_interval,	&stats_interval		},
-	{ "expiryinterval",	_CFUNC_ do_interval,	&expiry_interval	},
-	{ "lastpositioncache",	_CFUNC_ do_interval,	&lastposition_storetime	},
-	{ "upstreamtimeout",	_CFUNC_ do_interval,	&upstream_timeout	},
-	{ "clienttimeout",	_CFUNC_ do_interval,	&client_timeout		},
-	{ "logintimeout",	_CFUNC_ do_interval,	&client_login_timeout	},
+	{ "workerthreads",	_CFUNC_ do_int,		&new_values.workers_configured },
+	{ "statsinterval",	_CFUNC_ do_interval,	&new_values.stats_interval },
+	{ "expiryinterval",	_CFUNC_ do_interval,	&new_values.expiry_interval },
+	{ "lastpositioncache",	_CFUNC_ do_interval,	&new_values.lastposition_storetime },
+	{ "upstreamtimeout",	_CFUNC_ do_interval,	&new_values.upstream_timeout },
+	{ "clienttimeout",	_CFUNC_ do_interval,	&new_values.client_timeout },
+	{ "logintimeout",	_CFUNC_ do_interval,	&new_values.client_login_timeout },
 	{ "filelimit",		_CFUNC_ do_int,		&new_fileno_limit	},
-	{ "maxclients",		_CFUNC_ do_int,		&maxclients		},
-	{ "ibufsize",		_CFUNC_ do_int,		&ibuf_size		},
-	{ "obufsize",		_CFUNC_ do_int,		&obuf_size		},
+	{ "maxclients",		_CFUNC_ do_int,		&new_values.maxclients },
+	{ "ibufsize",		_CFUNC_ do_int,		&new_values.ibuf_size },
+	{ "obufsize",		_CFUNC_ do_int,		&new_values.obuf_size },
 	{ "httpstatus",		_CFUNC_ do_httpstatus,	&new_http_bind		},
 	{ "httpupload",		_CFUNC_ do_httpupload,	&new_http_bind_upload	},
 	{ "httpstatusoptions",	_CFUNC_ do_string,	&new_http_status_options	},
-	{ "httpmaxclients",	_CFUNC_ do_int,		&http_maxclients	},
+	{ "httpmaxclients",	_CFUNC_ do_int,		&new_values.http_maxclients },
 	{ "listen",		_CFUNC_ do_listen,	&listen_config_new	},
 	{ "uplinkbind",		_CFUNC_ do_uplinkbind,	NULL			},
 	{ "uplink",		_CFUNC_ do_uplink,	&new_uplink_config	},
@@ -211,15 +312,15 @@ static struct cfgcmd cfg_cmds[] = {
 	{ "peergroupkey",	_CFUNC_ do_peergroup_key,	&new_peergroup_key_config	},
 	{ "peergroupkeytransmit",	_CFUNC_ do_peergroup_key_transmit,	&new_peergroup_key_transmit	},
 #endif
-	{ "q_protocol_id",	_CFUNC_ do_char,	&q_protocol_id	},
-	{ "disallow_other_q_protocols",_CFUNC_ do_boolean,	&disallow_other_protocol_id	},
-	{ "disallow_unverified",_CFUNC_ do_boolean,	&disallow_unverified	},
+	{ "q_protocol_id",	_CFUNC_ do_char,	&new_values.q_protocol_id },
+	{ "disallow_other_q_protocols",_CFUNC_ do_boolean,	&new_values.disallow_other_protocol_id },
+	{ "disallow_unverified",_CFUNC_ do_boolean,	&new_values.disallow_unverified },
 #ifdef USE_IS2
-	{ "is2received",	_CFUNC_ do_boolean,	&is2_received		},
-	{ "is2receivedaddr",	_CFUNC_ do_boolean,	&is2_received_addr	},
-	{ "is2receivedagedrop",	_CFUNC_ do_boolean,	&is2_received_age_drop	},
+	{ "is2received",	_CFUNC_ do_boolean,	&new_values.is2_received },
+	{ "is2receivedaddr",	_CFUNC_ do_boolean,	&new_values.is2_received_addr },
+	{ "is2receivedagedrop",	_CFUNC_ do_boolean,	&new_values.is2_received_age_drop },
 #endif
-	{ "quirks_mode",	_CFUNC_ do_boolean,	&quirks_mode		},
+	{ "quirks_mode",	_CFUNC_ do_boolean,	&new_values.quirks_mode },
 	{ "fake_version",	_CFUNC_ do_string,	&new_fake_version	},
 	{ "disallowlogincall",	_CFUNC_ do_string_array,	&new_disallow_login_glob	},
 	{ "disallowsourcecall",	_CFUNC_ do_string_array,	&new_disallow_srccall_glob	},
@@ -965,11 +1066,11 @@ int do_uplinkbind(void *new, int argc, char **argv)
 		}
 		
 		if (ai->ai_family == AF_INET) {
-			memcpy(&uplink_bind_v4, ai->ai_addr, ai->ai_addrlen);
-			uplink_bind_v4_len = ai->ai_addrlen;
+			memcpy(&new_values.uplink_bind_v4, ai->ai_addr, ai->ai_addrlen);
+			new_values.uplink_bind_v4_len = ai->ai_addrlen;
 		} else if (ai->ai_family == AF_INET6) {
-			memcpy(&uplink_bind_v6, ai->ai_addr, ai->ai_addrlen);
-			uplink_bind_v6_len = ai->ai_addrlen;
+			memcpy(&new_values.uplink_bind_v6, ai->ai_addr, ai->ai_addrlen);
+			new_values.uplink_bind_v6_len = ai->ai_addrlen;
 		} else {
 			hlog(LOG_ERR, "UplinkBind: address %s has unknown address family %d", argv[i], ai->ai_family);
 			freeaddrinfo(ai);
@@ -1486,19 +1587,18 @@ int do_logrotate(int *dest, int argc, char **argv)
 		return -1;
 	}
 	
-	log_rotate_size = i * 1024 * 1024;
+	new_values.log_rotate_size = i * 1024 * 1024;
 	
 	i = atoi(argv[2]);
 	if (i < 1) {
 		hlog(LOG_ERR, "LogRotate: Invalid file count: %s", argv[2]);
-		log_rotate_size = 0;
 		return -1;
 	}
 	
-	log_rotate_num = i;
+	new_values.log_rotate_num = i;
 	
 	hlog(LOG_DEBUG, "LogRotate: Enabled at %d megabytes, %d files",
-		log_rotate_size/1024/1024, log_rotate_num);
+		new_values.log_rotate_size/1024/1024, new_values.log_rotate_num);
 	
 	return 0;
 }
@@ -1564,6 +1664,7 @@ static void discard_new_config(void)
 	free_peergroup_key_config(&new_peergroup_key_config);
 	new_peergroup_key_transmit = 0;
 	free_http_config(&new_http_config);
+	new_values = config_defaults;
 	
 	for (i = 0; (strings[i]); i++) {
 		hfree(*strings[i]);
@@ -1586,35 +1687,39 @@ int read_config(void)
 {
 	int failed = 0;
 	char *s;
+	int got_multiro = 0;
+	int got_non_multiro = 0;
+	struct uplink_config_t *up;
+	
+	/* the values of the directives which a configuration file does not
+	 * have are the ones we started with */
+	if (!config_defaults_saved) {
+		config_values_get(&config_defaults);
+		config_defaults_saved = 1;
+	}
 	
 	/* start from nothing, whatever a failed read left */
 	discard_new_config();
 	
 	if (read_cfgfile(cfgfile, cfg_cmds))
-		return -1;
+		goto fail;
 	
-	/* these parameters will only be used when reading the configuration
-	 * for the first time.
+	/*
+	 *	Validate the new configuration. Nothing of it is applied
+	 *	before all of it has been found good: a reload which fails
+	 *	leaves the server running with the configuration it had.
+	 */
+	
+	/* rundir is only used when reading the configuration for the
+	 * first time.
 	 */
 	if (!rundir) {
-		/* initial setup */
-		if (new_rundir) {
-			rundir = new_rundir;
-			new_rundir = NULL;
-		} else {
+		if (!new_rundir) {
 			hlog(LOG_CRIT, "Config: rundir not defined.");
 			failed = 1;
-		}
-		
-		if ((rundir) && test_directory(rundir)) {
-			hlog(LOG_CRIT, "Config: rundir %s is not a directory.", rundir);
+		} else if (test_directory(new_rundir)) {
+			hlog(LOG_CRIT, "Config: rundir %s is not a directory.", new_rundir);
 			failed = 1;
-		}
-	} else {
-		/* reconfig */
-		if (new_rundir) {
-			hfree(new_rundir);
-			new_rundir = NULL;
 		}
 	}
 	
@@ -1627,8 +1732,6 @@ int read_config(void)
 	if (serverid) {
 		if (new_serverid && strcasecmp(new_serverid, serverid) != 0)
 			hlog(LOG_ERR, "Config: Not changing serverid while running.");
-		hfree(new_serverid);
-		new_serverid = NULL;
 	} else {
 		if (!new_serverid) {
 			hlog(LOG_CRIT, "Config: serverid is not defined.");
@@ -1637,43 +1740,112 @@ int read_config(void)
 		   || strlen(new_serverid) < 3 || strlen(new_serverid) > CALLSIGNLEN_MAX) {
 			hlog(LOG_CRIT, "Config: serverid '%s' is not valid.", new_serverid);
 			failed = 1;
-		} else {
-			strupr(new_serverid);
-			serverid = new_serverid;
-			serverid_len = strlen(serverid);
-			new_serverid = NULL;
 		}
 	}
 	
-	if (new_passcode) {
-		if (passcode)
-			hfree(passcode);
-		passcode = new_passcode;
-		new_passcode = NULL;
-	} else {
+	if (!new_passcode) {
 		hlog(LOG_ERR, "Config: passcode is not defined.");
 		failed = 1;
 	}
 	
-	if (new_myadmin) {
-		if (myadmin)
-			hfree(myadmin);
-		myadmin = new_myadmin;
-		new_myadmin = NULL;
-	} else {
+	if (!new_myadmin) {
 		hlog(LOG_ERR, "Config: myadmin is not defined.");
 		failed = 1;
 	}
 	
-	if (new_myemail) {
-		if (myemail)
-			hfree(myemail);
-		myemail = new_myemail;
-		new_myemail = NULL;
-	} else {
+	if (!new_myemail) {
 		hlog(LOG_ERR, "Config: myemail is not defined.");
 		failed = 1;
 	}
+	
+	/* validate uplink config: if there is a single 'multiro' connection
+	 * configured, all of the uplinks must be 'multiro'
+	 */
+	for (up = new_uplink_config; (up); up = up->next) {
+		if (up->client_flags & CLFLAGS_UPLINKMULTI)
+			got_multiro = 1;
+		else
+			got_non_multiro = 1;
+		if ((up->client_flags & CLFLAGS_UPLINKMULTI) && !(up->client_flags & CLFLAGS_PORT_RO)) {
+			hlog(LOG_ERR, "Config: uplink with non-RO MULTI uplink - would cause a loop, not allowed.");
+			failed = 1;
+		}
+	}
+	if ((got_multiro) && (got_non_multiro)) {
+		hlog(LOG_ERR, "Config: Configured both multiro and non-multiro uplinks - would cause a loop, not allowed.");
+		failed = 1;
+	}
+	
+	if (new_values.workers_configured < 1) {
+		hlog(LOG_WARNING, "Configured less than 1 worker threads. Using 1.");
+		new_values.workers_configured = 1;
+	} else if (new_values.workers_configured > 32) {
+		hlog(LOG_WARNING, "Configured more than 32 worker threads. Using 32.");
+		new_values.workers_configured = 32;
+	}
+	
+	if (new_values.http_maxclients < 0) {
+		hlog(LOG_WARNING, "Configured HTTPMaxClients %d is negative. Using the default.", new_values.http_maxclients);
+		new_values.http_maxclients = 0;
+	}
+	
+	if (!listen_config_new) {
+		hlog(LOG_ERR, "No Listen directives found in configuration.");
+		failed = 1;
+	}
+	
+	/* The uplink thread takes the uplink config from uplink_config_install.
+	 * The main thread does not start a reload while the previous config
+	 * is waiting there, so this should not happen.
+	 */
+	if (uplink_config_install) {
+		hlog(LOG_ERR, "New config discarded - too quick reload, Uplink thread has not reconfigured yet");
+		failed = 1;
+	}
+	
+	if (failed)
+		goto fail;
+	
+	/*
+	 *	The new configuration is good: apply it. Nothing below fails.
+	 */
+	
+	config_values_set(&new_values);
+	
+	if (!rundir) {
+		/* initial setup */
+		rundir = new_rundir;
+		new_rundir = NULL;
+	} else {
+		/* reconfig */
+		hfree(new_rundir);
+		new_rundir = NULL;
+	}
+	
+	if (!serverid) {
+		strupr(new_serverid);
+		serverid = new_serverid;
+		serverid_len = strlen(serverid);
+		new_serverid = NULL;
+	} else {
+		hfree(new_serverid);
+		new_serverid = NULL;
+	}
+	
+	if (passcode)
+		hfree(passcode);
+	passcode = new_passcode;
+	new_passcode = NULL;
+	
+	if (myadmin)
+		hfree(myadmin);
+	myadmin = new_myadmin;
+	new_myadmin = NULL;
+	
+	if (myemail)
+		hfree(myemail);
+	myemail = new_myemail;
+	new_myemail = NULL;
 	
 	if (new_http_bind) {
 		if (http_bind && http_bind != http_bind_default)
@@ -1751,67 +1923,18 @@ int read_config(void)
 		free_string_array(o);
 	}
 
-	/* validate uplink config: if there is a single 'multiro' connection
-	 * configured, all of the uplinks must be 'multiro'
-	 */
-	int uplink_config_failed = 0;
-	int got_multiro = 0;
-	int got_non_multiro = 0;
-	struct uplink_config_t *up;
-	for (up = new_uplink_config; (up); up = up->next) {
-		if (up->client_flags & CLFLAGS_UPLINKMULTI)
-			got_multiro = 1;
-		else
-			got_non_multiro = 1;
-		if ((up->client_flags & CLFLAGS_UPLINKMULTI) && !(up->client_flags & CLFLAGS_PORT_RO)) {
-			uplink_config_failed = 1;
-			hlog(LOG_ERR, "Config: uplink with non-RO MULTI uplink - would cause a loop, not allowed.");
-		}
-	}
-	if ((got_multiro) && (got_non_multiro)) {
-		hlog(LOG_ERR, "Config: Configured both multiro and non-multiro uplinks - would cause a loop, not allowed.");
-		failed = 1;
-		free_uplink_config(&new_uplink_config);
-	}
-	if (uplink_config_failed)
-		free_uplink_config(&new_uplink_config);
-	
-	if (workers_configured < 1) {
-		hlog(LOG_WARNING, "Configured less than 1 worker threads. Using 1.");
-	} else if (workers_configured > 32) {
-		hlog(LOG_WARNING, "Configured more than 32 worker threads. Using 32.");
-		workers_configured = 32;
-	}
-	
-	if (http_maxclients < 0) {
-		hlog(LOG_WARNING, "Configured HTTPMaxClients %d is negative. Using the default.", http_maxclients);
-		http_maxclients = 0;
-	}
-	
-	if (!listen_config_new) {
-		hlog(LOG_ERR, "No Listen directives found in configuration.");
-		failed = 1;
-	} else {
-		/* put in the new listening config */
-		free_listen_config(&listen_config);
-		listen_config = listen_config_new;
-		if (listen_config)
-			listen_config->prevp = &listen_config;
-		listen_config_new = NULL;
-	}
+	/* put in the new listening config */
+	free_listen_config(&listen_config);
+	listen_config = listen_config_new;
+	listen_config->prevp = &listen_config;
+	listen_config_new = NULL;
 
 	/* put in the new aprsis-uplink config */
-	if (uplink_config_install) {
-		// too quick reconfig - uplink thread has not reconfigured yet
-		hlog(LOG_WARNING, "New uplink config discarded - too quick reload, Uplink thread has not reconfigured yet");
-		free_uplink_config(&new_uplink_config);
-	} else {
-		/* the uplink thread takes the config when it sees the pointer:
-		 * the config must be complete in memory before the pointer is */
-		__sync_synchronize();
-		uplink_config_install = new_uplink_config;
-		new_uplink_config = NULL;
-	}
+	/* the uplink thread takes the config when it sees the pointer:
+	 * the config must be complete in memory before the pointer is */
+	__sync_synchronize();
+	uplink_config_install = new_uplink_config;
+	new_uplink_config = NULL;
 
 	/* put in the new peergroup packet signing key config */
 	free_peergroup_key_config(&prev_peergroup_key_config);
@@ -1838,9 +1961,6 @@ int read_config(void)
 		http_config->prevp = &http_config;
 	new_http_config = NULL;
 	
-	if (failed)
-		return -1;
-	
 	if (!pidfile) {
 		s = hmalloc(strlen(log_dir) + 1 + strlen(logname) + 4 + 1);
 		sprintf(s, "%s/%s.pid", log_dir, logname);
@@ -1853,6 +1973,11 @@ int read_config(void)
 		hlog(LOG_INFO, "Q protocol ID: %c - %s", q_protocol_id, (disallow_other_protocol_id) ? "dropping others" : "allowing others");
 	
 	return 0;
+	
+fail:
+	/* the server goes on with the configuration it has */
+	discard_new_config();
+	return -1;
 }
 
 /*

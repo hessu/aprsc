@@ -76,6 +76,12 @@ script will complain about that and skip the reconfiguration step.  The same
 check will be executed before restarting, should you use the `restart`
 option of the start script.
 
+If aprsc itself finds an error in the new configuration when reloading, it
+logs the error and keeps running with the configuration it had: nothing of
+the new configuration is applied.  A parameter which has been removed from
+the configuration file goes back to its default value when the configuration
+is reloaded.
+
 After executing an on-line reconfiguration you should always check the log
 file for any errors or suspicious things happening after the reload. 
 Strange things may happen and the pre-flight check might not catch all

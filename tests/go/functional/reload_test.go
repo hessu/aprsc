@@ -30,8 +30,8 @@ import (
 // listener, peer and http configuration lists those threads walk, so the
 // main thread defers the second read until they have caught up. The uplink
 // thread takes its new configuration from where read_config() left it, and
-// a read while the previous one is still waiting there discards the new
-// uplink configuration, so the read is deferred for it too. Both reloads
+// a read while the previous one is still waiting there rejects the new
+// configuration, so the read is deferred for it too. Both reloads
 // must be read and applied, and the server must keep working.
 func TestReloadBackToBack(t *testing.T) {
 	harness.Parallel(t)
@@ -380,6 +380,107 @@ func TestReloadAfterFailedRead(t *testing.T) {
 	lines := isclient.PreLogin(t, harness.Addr(t, 55152), "user N5CAL-3 pass -1 vers aprsc-gotest 1.0")
 	if len(lines) == 0 || strings.Contains(lines[0], "stale-1.0") {
 		t.Errorf("server banner after the reloads: %q, want one without the fake version of the failed read", lines)
+	}
+
+	s.Stop()
+}
+
+// Reloads of configurations which are not good: one which reads fine but
+// does not pass validation, as it has no PassCode, and one with an error
+// in the file after the directives which were read. Neither may change
+// anything in the running server. The first one used to be applied in
+// full, uplinks included, although the reload was reported as failed, and
+// the plain values, such as MaxClients, were set as soon as the line was
+// read, in both cases.
+func TestReloadFailedKeepsConfig(t *testing.T) {
+	harness.Parallel(t)
+	harness.RequireAprsc(t)
+
+	b, err := os.ReadFile(filepath.Join(harness.TestsDir(), "cfg-aprsc", "basic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	const passcode = "\nPassCode   31421\n"
+	const uplink = "\nUplink full1 full tcp 127.0.0.1 10153\n"
+	if !strings.Contains(src, passcode) || !strings.Contains(src, uplink) {
+		t.Fatal("the basic configuration no longer has the PassCode and Uplink lines of this test")
+	}
+
+	fake := isclient.ListenFakeUpstream(t, harness.AddrOn(t, "127.0.0.1", 10153), "FAKEUP")
+	s := harness.Start(t, "basic")
+	client := isclient.Connect(t, harness.Addr(t, 55152), "N5CAL-1")
+	up := fake.Accept(t)
+
+	// with MaxClients 1 applied the server would be full with the one client
+	const changes = "fake_version stale-1.0\nMaxClients 1\n"
+	invalid := strings.Replace(src, passcode, "\n", 1)
+	invalid = strings.Replace(invalid, uplink, "\n", 1) + changes
+
+	for i, c := range []struct{ name, config string }{
+		{"validation", invalid},
+		{"parse error", src + changes + "NoSuchDirective here\n"},
+	} {
+		s.ReplaceConfig(c.config)
+		s.Signal(syscall.SIGUSR1)
+		s.WaitLog("New configuration was not successfully read", i+1, 10*time.Second)
+
+		lines := isclient.PreLogin(t, harness.Addr(t, 55152), "user N5CAL-3 pass -1 vers aprsc-gotest 1.0")
+		if len(lines) == 0 || strings.Contains(lines[0], "stale-1.0") || strings.Contains(lines[0], "full") {
+			t.Errorf("%s: server banner after the failed reload: %q, want the one of the running configuration", c.name, lines)
+		}
+	}
+
+	if n := s.LogCount("New configuration read successfully"); n != 0 {
+		t.Errorf("%d configurations read successfully, want 0", n)
+	}
+
+	// the uplink of the running configuration is still there
+	isclient.TxRx(t, up, client, "SRC>DST,qAR,IGATE:after the reloads", "SRC>DST,qAR,IGATE:after the reloads")
+
+	s.Stop()
+}
+
+// A directive taken out of the configuration file goes back to its default
+// on a reload. The plain values, such as MaxClients, used to stay as the
+// previous configuration had set them, until a restart.
+func TestReloadRemovedDirective(t *testing.T) {
+	harness.Parallel(t)
+	harness.RequireAprsc(t)
+
+	b, err := os.ReadFile(filepath.Join(harness.TestsDir(), "cfg-aprsc", "basic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	if strings.Contains(strings.ToLower(src), "maxclients") {
+		t.Fatal("the basic configuration has a MaxClients of its own now")
+	}
+
+	s := harness.Start(t, "basic")
+	isclient.Connect(t, harness.Addr(t, 55152), "N5CAL-1")
+
+	banner := func() string {
+		lines := isclient.PreLogin(t, harness.Addr(t, 55152), "user N5CAL-3 pass -1 vers aprsc-gotest 1.0")
+		if len(lines) == 0 {
+			t.Fatal("no banner from the server")
+		}
+		return lines[0]
+	}
+
+	// full with the one client
+	s.ReplaceConfig(src + "MaxClients 1\n")
+	s.Signal(syscall.SIGUSR1)
+	s.WaitLog("New configuration read successfully", 1, 10*time.Second)
+	if got := banner(); !strings.Contains(got, "Server full") {
+		t.Fatalf("banner with MaxClients 1 and a client connected: %q, want Server full", got)
+	}
+
+	s.ReplaceConfig(src)
+	s.Signal(syscall.SIGUSR1)
+	s.WaitLog("New configuration read successfully", 2, 10*time.Second)
+	if got := banner(); strings.Contains(got, "full") {
+		t.Errorf("banner after MaxClients was removed: %q, want the default MaxClients back", got)
 	}
 
 	s.Stop()

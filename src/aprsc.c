@@ -1176,8 +1176,8 @@ int main(int argc, char **argv)
 			 * and http configuration lists when they apply a
 			 * configuration, and read_config() frees those lists.
 			 * The uplink thread takes the new uplink config from
-			 * uplink_config_install, and read_config() discards
-			 * the new one if the previous is still waiting there.
+			 * uplink_config_install, and read_config() rejects the
+			 * new configuration if the previous is still waiting there.
 			 * A reload which comes while the previous one is still
 			 * being applied waits for the next round of this loop. */
 			if (accept_reconfiguring || http_reconfiguring

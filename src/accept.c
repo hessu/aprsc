@@ -534,6 +534,13 @@ static void listener_update_config(struct listen_t *l, struct listen_config_t *l
 	l->clients_max = lc->clients_max; /* could drop clients when decreasing maxclients (done in worker) */
 	l->hidden = lc->hidden; /* could mark old clients on port hidden, too - needs to be done in worker */
 	l->client_flags = lc->client_flags; /* this one must not change old clients */
+
+	/* name shown in status view and logs */
+	if (strcmp(l->name, lc->name) != 0) {
+		char *name = l->name;
+		l->name = hstrdup(lc->name);
+		hfree(name);
+	}
 	
 	/* Filters */
 	listener_copy_filters(l, lc);

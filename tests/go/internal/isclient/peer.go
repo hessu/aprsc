@@ -2,6 +2,7 @@ package isclient
 
 import (
 	"bufio"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -73,6 +74,9 @@ type FakeUpstream struct {
 	// logged in, and BeforeLogresp after its login, where a keepalive
 	// beacon would come. The server must skip them.
 	AfterBanner, BeforeLogresp []string
+	// TLS, when set, makes the upstream a TLS server with this
+	// configuration.
+	TLS *tls.Config
 }
 
 // ListenFakeUpstream starts listening on addr (for example "127.0.0.1:54153"
@@ -148,6 +152,15 @@ func (f *FakeUpstream) AcceptLive(t *testing.T, quiet time.Duration) *Peer {
 	return nil
 }
 
+// TryAccept is Accept for a connection whose login may fail, such as one on
+// which the server does not accept the upstream's TLS certificate. When it
+// returns an error with a Peer, the server connected but the login did not
+// complete.
+func (f *FakeUpstream) TryAccept(t *testing.T) (*Peer, error) {
+	t.Helper()
+	return f.accept(t)
+}
+
 // accept does the work of Accept. When it returns an error with a Peer, the
 // server connected but the login did not complete.
 func (f *FakeUpstream) accept(t *testing.T) (*Peer, error) {
@@ -157,6 +170,9 @@ func (f *FakeUpstream) accept(t *testing.T) (*Peer, error) {
 		return nil, fmt.Errorf("server did not connect to the fake upstream within %v: %v", acceptTimeout, err)
 	}
 
+	if f.TLS != nil {
+		conn = tls.Server(conn, f.TLS)
+	}
 	p := &Peer{conn: conn, r: bufio.NewReader(conn)}
 	t.Cleanup(func() { conn.Close() })
 

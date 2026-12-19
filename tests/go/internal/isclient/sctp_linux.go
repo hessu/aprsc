@@ -81,38 +81,64 @@ func sctpSockaddr(ip net.IP, port int) (int, syscall.Sockaddr) {
 	return syscall.AF_INET6, sa6
 }
 
+// connectSCTP connects the non-blocking socket of f to sa, waiting for at
+// most timeout. A blocking connect() will not do: the signals of the Go
+// runtime interrupt it with EINTR while the association is still being set
+// up, and a second connect() then fails with EALREADY, or with EISCONN.
+func connectSCTP(f *os.File, sa syscall.Sockaddr, timeout time.Duration) error {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	if err := f.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return err
+	}
+	var cerr error
+	err = rc.Write(func(fd uintptr) bool {
+		// a failed attempt leaves its error on the socket
+		if soerr, err := syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_ERROR); err != nil {
+			cerr = err
+			return true
+		} else if soerr != 0 {
+			cerr = syscall.Errno(soerr)
+			return true
+		}
+		switch err := syscall.Connect(int(fd), sa); err {
+		case nil, syscall.EISCONN:
+			cerr = nil
+		case syscall.EINPROGRESS, syscall.EALREADY, syscall.EINTR:
+			// wait until the socket is writable
+			return false
+		default:
+			cerr = err
+		}
+		return true
+	})
+	if err != nil {
+		return err
+	}
+	if cerr != nil {
+		return cerr
+	}
+	return f.SetWriteDeadline(time.Time{})
+}
+
 func dialSCTPIP(ip net.IP, port int, timeout time.Duration) (net.Conn, error) {
 	family, sa := sctpSockaddr(ip, port)
 
-	fd, err := syscall.Socket(family, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, ipprotoSCTP)
+	fd, err := syscall.Socket(family, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, ipprotoSCTP)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNoSCTP, err)
 	}
+	// FileConn makes a copy of the descriptor
+	f := os.NewFile(uintptr(fd), "sctp")
+	defer f.Close()
 
-	// a blocking connect, limited by the send timeout
-	tv := syscall.NsecToTimeval(timeout.Nanoseconds())
-	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_SNDTIMEO, &tv); err != nil {
-		syscall.Close(fd)
-		return nil, err
-	}
-	for {
-		err = syscall.Connect(fd, sa)
-		if err != syscall.EINTR {
-			break
-		}
-	}
-	if err != nil {
-		syscall.Close(fd)
-		return nil, err
-	}
-	tv = syscall.Timeval{}
-	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_SNDTIMEO, &tv); err != nil {
-		syscall.Close(fd)
+	if err := connectSCTP(f, sa, timeout); err != nil {
 		return nil, err
 	}
 	// send each write right away, like the server does
 	if err := syscall.SetsockoptInt(fd, ipprotoSCTP, sctpNodelay, 1); err != nil {
-		syscall.Close(fd)
 		return nil, err
 	}
 	// Acknowledge each message right away. The server starts the data
@@ -124,13 +150,9 @@ func dialSCTPIP(ip net.IP, port int, timeout time.Duration) (net.Conn, error) {
 	var sackInfo [12]byte
 	binary.NativeEndian.PutUint32(sackInfo[8:], 1)
 	if err := syscall.SetsockoptString(fd, ipprotoSCTP, sctpDelayedSack, string(sackInfo[:])); err != nil {
-		syscall.Close(fd)
 		return nil, fmt.Errorf("setsockopt SCTP_DELAYED_SACK: %w", err)
 	}
 
-	// FileConn makes a copy of the descriptor
-	f := os.NewFile(uintptr(fd), "sctp")
-	defer f.Close()
 	return net.FileConn(f)
 }
 

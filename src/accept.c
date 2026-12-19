@@ -111,6 +111,12 @@ static void listener_free(struct listen_t *l)
 	if (l->acl)
 		acl_free(l->acl);
 	
+#ifdef USE_SSL
+	/* connections accepted with the context keep it until they close */
+	if (l->ssl)
+		ssl_free(l->ssl);
+#endif
+	
 	/* merge listener list around this node */
 	if (l->next)
 		l->next->prevp = l->prevp;
@@ -321,6 +327,52 @@ static int open_udp_listener(struct listen_t *l, const struct addrinfo *ai)
 	return fd;
 }
 
+/*
+ *	Set up a TLS context for a listener, if it is configured with TLS.
+ *	Returns -1 on failure. On success the new context is returned
+ *	in *sslp, NULL for a listener without TLS.
+ */
+
+#ifdef USE_SSL
+static int listener_tls_setup(struct listen_t *l, struct listen_config_t *lc, struct ssl_t **sslp)
+{
+	struct ssl_t *ssl;
+	
+	*sslp = NULL;
+	
+	if (!(lc->keyfile && lc->certfile))
+		return 0;
+	
+	ssl = ssl_alloc();
+	
+	if (ssl_create(ssl, (void *)l)) {
+		hlog(LOG_ERR, "Failed to create TLS context for '%s*': %s", lc->name, l->addr_s);
+		ssl_free(ssl);
+		return -1;
+	}
+	
+	if (ssl_certificate(ssl, lc->certfile, lc->keyfile)) {
+		hlog(LOG_ERR, "Failed to load TLS key and certificates for '%s*': %s", lc->name, l->addr_s);
+		ssl_free(ssl);
+		return -1;
+	}
+	
+	/* optional client cert validation */
+	if (lc->cafile) {
+		if (ssl_ca_certificate(ssl, lc->cafile, 2)) {
+			hlog(LOG_ERR, "Failed to load trusted TLS CA certificates for '%s*': %s", lc->name, l->addr_s);
+			ssl_free(ssl);
+			return -1;
+		}
+	}
+	
+	hlog(LOG_INFO, "TLS initialized for '%s': %s%s", lc->name, l->addr_s, (lc->cafile) ? " (client validation enabled)" : "");
+	
+	*sslp = ssl;
+	return 0;
+}
+#endif
+
 static int open_listener(struct listen_config_t *lc)
 {
 	struct listen_t *l;
@@ -400,31 +452,9 @@ static int open_listener(struct listen_config_t *lc)
 	
 	/* Set up a TLS context if necessary */
 #ifdef USE_SSL
-	if (lc->keyfile && lc->certfile) {
-		l->ssl = ssl_alloc();
-		
-		if (ssl_create(l->ssl, (void *)l)) {
-			hlog(LOG_ERR, "Failed to create TLS context for '%s*': %s", lc->name, l->addr_s);
-			listener_free(l);
-			return -1;
-		}
-		
-		if (ssl_certificate(l->ssl, lc->certfile, lc->keyfile)) {
-			hlog(LOG_ERR, "Failed to load TLS key and certificates for '%s*': %s", lc->name, l->addr_s);
-			listener_free(l);
-			return -1;
-		}
-		
-		/* optional client cert validation */
-		if (lc->cafile) {
-			if (ssl_ca_certificate(l->ssl, lc->cafile, 2)) {
-				hlog(LOG_ERR, "Failed to load trusted TLS CA certificates for '%s*': %s", lc->name, l->addr_s);
-				listener_free(l);
-				return -1;
-			}
-		}
-		
-		hlog(LOG_INFO, "TLS initialized for '%s': %s%s", lc->name, l->addr_s, (lc->cafile) ? " (client validation enabled)" : "");
+	if (listener_tls_setup(l, lc, &l->ssl)) {
+		listener_free(l);
+		return -1;
 	}
 #endif
 	
@@ -526,8 +556,18 @@ static int rescan_client_acls(void)
 }
 
 
-static void listener_update_config(struct listen_t *l, struct listen_config_t *lc)
+/*
+ *	Apply a reloaded configuration to a listener which is already open.
+ *	Returns -1 if the listener can not go on with the new configuration,
+ *	and must be closed.
+ */
+
+static int listener_update_config(struct listen_t *l, struct listen_config_t *lc)
 {
+#ifdef USE_SSL
+	struct ssl_t *ssl;
+#endif
+	
 	hlog(LOG_DEBUG, "listener_update_config: %d '%s': %s:%d", lc->id, lc->name, lc->host, lc->portnum);
 	
 	/* basic flags which can be changed on the fly */
@@ -554,7 +594,32 @@ static void listener_update_config(struct listen_t *l, struct listen_config_t *l
 		l->acl = acl_dup(lc->acl);
 	}
 	
+#ifdef USE_SSL
+	/* TLS: a new context is made on every reload, so that a renewed
+	 * certificate in the same files is taken into use, too. The clients
+	 * which are already connected go on with the context they have.
+	 */
+	if (listener_tls_setup(l, lc, &ssl)) {
+		if (!l->ssl) {
+			/* TLS was asked for, it must not go on in plaintext */
+			hlog(LOG_ERR, "Listener '%s': %s: TLS setup failed, can not switch to TLS", l->name, l->addr_s);
+			return -1;
+		}
+		hlog(LOG_ERR, "Listener '%s': %s: TLS setup failed, keeping the previous TLS key and certificates", l->name, l->addr_s);
+	} else {
+		if (l->ssl)
+			ssl_free(l->ssl);
+		else if (ssl)
+			hlog(LOG_INFO, "Listener '%s': %s: switched to TLS", l->name, l->addr_s);
+		if (l->ssl && !ssl)
+			hlog(LOG_INFO, "Listener '%s': %s: TLS switched off", l->name, l->addr_s);
+		l->ssl = ssl;
+	}
+#endif
+	
 	/* Listen address change? Rebind? */
+	
+	return 0;
 }
 
 static int open_missing_listeners(void)
@@ -566,7 +631,12 @@ static int open_missing_listeners(void)
 	for (lc = listen_config; (lc); lc = lc->next) {
 		if ((l = find_listener_random_id(lc->id))) {
 			hlog(LOG_DEBUG, "open_missing_listeners: already listening %d '%s': %s:%d", lc->id, lc->name, lc->host, lc->portnum);
-			listener_update_config(l, lc);
+			if (listener_update_config(l, lc)) {
+				hlog(LOG_ERR, "Listener %d (%s %s) can not use its new configuration, closing port...",
+					l->id, listener_proto_str(l), l->addr_s);
+				listener_free(l);
+				failed++;
+			}
 			continue;
 		}
 		
@@ -1554,8 +1624,16 @@ void accept_thread(void *asdf)
 			int failed_listeners = open_missing_listeners();
 			
 			if (failed_listeners > 0) {
-				hlog(LOG_CRIT, "Failed to listen on %d configured listeners.", failed_listeners);
-				exit(2);
+				/* Fatal at startup only. A mistake in a reload must
+				 * not stop a running server: the other listeners go
+				 * on, and the failed ones are tried again on the
+				 * next reconfiguration.
+				 */
+				if (accept_config_applied == -1) {
+					hlog(LOG_CRIT, "Failed to listen on %d configured listeners.", failed_listeners);
+					exit(2);
+				}
+				hlog(LOG_ERR, "Failed to listen on %d configured listeners, going on without them.", failed_listeners);
 			}
 			
 			/* reconfiguration must scan old clients against ACL */

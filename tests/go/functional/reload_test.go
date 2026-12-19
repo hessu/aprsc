@@ -1,7 +1,16 @@
 package functional
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -374,4 +383,177 @@ func TestReloadAfterFailedRead(t *testing.T) {
 	}
 
 	s.Stop()
+}
+
+// writeServerCert writes a self-signed server certificate with the common
+// name cn, and its key, to the files cert and key.
+func writeServerCert(t *testing.T, cert, key, cn string) {
+	t.Helper()
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{Organization: []string{"aprsc TEST"}, CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, block := range map[string]*pem.Block{
+		cert: {Type: "CERTIFICATE", Bytes: der},
+		key:  {Type: "PRIVATE KEY", Bytes: keyDER},
+	} {
+		if err := os.WriteFile(file, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The TLS settings of a listener which stays on the same protocol, address
+// and port are applied by a configuration reload: a renewed certificate in
+// the same files, other files, and TLS switched off and on. A reload with a
+// certificate which can not be loaded keeps the previous one on a TLS
+// listener, and closes a listener which was to switch from plaintext to TLS;
+// the server goes on in both cases. A client which connected before the
+// reloads is not disturbed by them. The listener used to keep the TLS
+// context it was opened with until a restart.
+func TestReloadListenerTLS(t *testing.T) {
+	harness.Parallel(t)
+	harness.RequireAprsc(t)
+
+	dir := t.TempDir()
+	certA, keyA := filepath.Join(dir, "a-cert.pem"), filepath.Join(dir, "a-key.pem")
+	certB, keyB := filepath.Join(dir, "b-cert.pem"), filepath.Join(dir, "b-key.pem")
+	writeServerCert(t, certA, keyA, "first.example.com")
+	writeServerCert(t, certB, keyB, "other.example.com")
+
+	src, err := os.ReadFile(filepath.Join(harness.TestsDir(), "cfg-aprsc", "tls1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := regexp.MustCompile(`(?m)^Listen .*\\\n\t.*\n`).ReplaceAllString(string(src), "")
+	if strings.Contains(base, "\nListen ") {
+		t.Fatalf("could not remove the Listen lines of the tls1 configuration")
+	}
+	config := func(tls string) string {
+		return base +
+			"Listen \"Full feed\" fullfeed tcp 127.0.0.1 55152" + tls + "\n" +
+			"Listen \"Second feed\" fullfeed tcp 127.0.0.1 55580\n"
+	}
+	withTLS := func(cert, key string) string { return " tlskey " + key + " tlscert " + cert }
+
+	s := harness.StartText(t, "tls1", config(withTLS(certA, keyA)))
+	addr := harness.Addr(t, 55152)
+
+	// logs in over TLS, and returns the common name of the server's
+	// certificate
+	serverCN := func(call string) string {
+		t.Helper()
+		var cn string
+		conf := &tls.Config{
+			InsecureSkipVerify: true,
+			VerifyConnection: func(cs tls.ConnectionState) error {
+				cn = cs.PeerCertificates[0].Subject.CommonName
+				return nil
+			},
+		}
+		login := fmt.Sprintf("user %s pass %s vers aprsc-gotest 1.0", call, isclient.Passcode(call))
+		if reply, accepted := isclient.LoginReply(t, addr, login, isclient.WithTLS(conf)); !accepted {
+			t.Fatalf("TLS login as %s: reply %q, want a logresp", call, reply)
+		}
+		return cn
+	}
+	reloads := 0
+	reload := func(text string) {
+		t.Helper()
+		s.ReplaceConfig(text)
+		s.Signal(syscall.SIGUSR1)
+		reloads++
+		s.WaitLog("Accept thread ready", 1+reloads, 10*time.Second)
+	}
+	wantCN := func(call, want string) {
+		t.Helper()
+		if cn := serverCN(call); cn != want {
+			t.Errorf("the server certificate is of %q, want %q", cn, want)
+		}
+	}
+
+	wantCN("N5CAL-1", "first.example.com")
+	rx := isclient.Connect(t, addr, "N5CAL-9", isclient.WithTLS(&tls.Config{InsecureSkipVerify: true}))
+	tx := isclient.Connect(t, harness.Addr(t, 55580), "N5CAL-8")
+
+	t.Run("renewed certificate in the same files", func(t *testing.T) {
+		writeServerCert(t, certA, keyA, "renewed.example.com")
+		reload(config(withTLS(certA, keyA)))
+		wantCN("N5CAL-2", "renewed.example.com")
+	})
+
+	t.Run("other files", func(t *testing.T) {
+		reload(config(withTLS(certB, keyB)))
+		wantCN("N5CAL-3", "other.example.com")
+	})
+
+	t.Run("failing certificate keeps the previous one", func(t *testing.T) {
+		reload(config(withTLS(filepath.Join(dir, "missing-cert.pem"), keyB)))
+		wantCN("N5CAL-4", "other.example.com")
+		if n := s.LogCount("keeping the previous TLS key and certificates"); n != 1 {
+			t.Errorf("%d log lines of keeping the previous certificate, want 1", n)
+		}
+	})
+
+	t.Run("TLS off", func(t *testing.T) {
+		reload(config(""))
+		login := fmt.Sprintf("user N5CAL-5 pass %s vers aprsc-gotest 1.0", isclient.Passcode("N5CAL-5"))
+		if reply, accepted := isclient.LoginReply(t, addr, login); !accepted {
+			t.Errorf("plaintext login after TLS was switched off: reply %q, want a logresp", reply)
+		}
+	})
+
+	t.Run("TLS on", func(t *testing.T) {
+		reload(config(withTLS(certA, keyA)))
+		wantCN("N5CAL-6", "renewed.example.com")
+	})
+
+	// the TLS client from before the reloads is still there
+	packet := "SRC>DST,qAR,N5CAL-8:after the reloads"
+	isclient.TxRx(t, tx, rx, packet, packet)
+
+	t.Run("failing switch to TLS closes the listener", func(t *testing.T) {
+		reload(config(""))
+		reload(config(withTLS(filepath.Join(dir, "missing-cert.pem"), keyA)))
+		if c, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+			c.Close()
+			t.Errorf("the listener which failed to switch to TLS still accepts connections")
+		}
+		if !s.Running() {
+			t.Fatalf("the server stopped")
+		}
+		// a second reload finds the listener closed, and fails to open
+		// it; that must not stop the server either
+		reload(config(withTLS(filepath.Join(dir, "missing-cert.pem"), keyA)))
+		if !s.Running() {
+			t.Fatalf("the server stopped on the second reload with the failing certificate")
+		}
+		if n := s.LogCount("configured listeners, going on without them"); n != 2 {
+			t.Errorf("%d log lines of going on without the failed listener, want 2", n)
+		}
+		packet := "SRC>DST,qAR,N5CAL-8:after the listener closed"
+		rx2 := isclient.Connect(t, harness.Addr(t, 55580), "N5CAL-7")
+		isclient.TxRx(t, tx, rx2, packet, packet)
+
+		// and it opens again with a certificate which loads
+		reload(config(withTLS(certA, keyA)))
+		wantCN("N5CAL-10", "renewed.example.com")
+	})
 }
